@@ -1,0 +1,8 @@
+# Only what the images need is sent to the build.
+*
+!dags/
+!docker/
+!src/
+!tests/
+!pyproject.toml
+**/__pycache__/

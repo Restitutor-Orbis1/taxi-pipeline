@@ -1,0 +1,16 @@
+[tool.pytest.ini_options]
+addopts = "-v -p no:cacheprovider"
+pythonpath = [
+    "src",
+    "dags",
+    "/opt/spark/python",
+    "/opt/spark/python/lib/py4j-0.10.9.9-src.zip",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+cache-dir = "/tmp/ruff"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

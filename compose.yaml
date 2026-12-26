@@ -1,0 +1,206 @@
+# Default passwords are for local use only. Ports listen on 127.0.0.1 only.
+# memswap_limit equals mem_limit, so no container can hide a shortage in swap.
+name: taxi-pipeline
+
+x-spark: &spark
+  image: taxi-pipeline/spark:4.3.0
+  build:
+    context: docker/spark
+  environment: &spark-env
+    # Spark's default of 1 GB is above the master's limit.
+    SPARK_DAEMON_MEMORY: 192m
+
+x-airflow: &airflow
+  image: taxi-pipeline/airflow:3.4.1
+  build:
+    context: .
+    dockerfile: docker/airflow/Dockerfile
+    additional_contexts:
+      spark: service:spark-master
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__PARALLELISM: "1"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/passwords.json
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD:-airflow}@postgres:5432/airflow
+    AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-local-only-secret-key-change-it-for-any-other-use-0123456789abcdef}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-local-only-jwt-secret-change-it-for-any-other-use-0123456789abcdef}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+    MALLOC_ARENA_MAX: "2"
+    # api, or sample for offline mode. See config/offline.env.
+    TRIPS_SOURCE: ${TRIPS_SOURCE:-api}
+  volumes:
+    - airflow-logs:/opt/airflow/logs
+
+services:
+  postgres:
+    image: postgres:17.12-alpine3.25
+    command: ["postgres", "-c", "shared_buffers=64MB"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:-airflow}
+      GOLD_DB_PASSWORD: ${GOLD_DB_PASSWORD:-gold}
+      BI_DB_PASSWORD: ${BI_DB_PASSWORD:-bi}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      # Over TCP, because the temporary server used during setup has no TCP port.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "gold"]
+      interval: 10s
+      start_period: 60s
+      start_interval: 1s
+    mem_limit: 256m
+    memswap_limit: 256m
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.59
+    # One process with only the S3 parts: no admin UI, WebDAV or table catalogs.
+    command:
+      - mini
+      - -admin.ui=false
+      - -webdav=false
+      - -s3.port.iceberg=0
+      - -s3.port.lance=0
+      - -bucket=lake
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-lake}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-lake-local-only}
+      GOMEMLIMIT: 200MiB
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 10s
+      start_period: 60s
+      start_interval: 1s
+    mem_limit: 256m
+    memswap_limit: 256m
+
+  spark-master:
+    <<: *spark
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master"]
+    ports:
+      - "127.0.0.1:${SPARK_UI_PORT:-8081}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/json/"]
+      interval: 10s
+      start_period: 60s
+      start_interval: 2s
+    mem_limit: 320m
+    memswap_limit: 320m
+
+  spark-worker:
+    <<: *spark
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "1", "--memory", "1g", "spark://spark-master:7077"]
+    environment:
+      <<: *spark-env
+      SPARK_WORKER_DIR: /opt/spark/work-dir
+      SPARK_LOCAL_DIRS: /opt/spark/work-dir
+    volumes:
+      - spark-work:/opt/spark/work-dir
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8081/json/"]
+      interval: 10s
+      start_period: 60s
+      start_interval: 2s
+    mem_limit: 1408m
+    memswap_limit: 1408m
+
+  airflow-init:
+    <<: *airflow
+    # The one-slot pool keeps Spark jobs one at a time, even with a higher parallelism.
+    command: ["bash", "-c", "airflow db migrate && airflow pools set spark 1 'One Spark job at a time'"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 512m
+    memswap_limit: 512m
+
+  airflow-api-server:
+    <<: *airflow
+    command: ["api-server"]
+    environment:
+      <<: *airflow-env
+      # Only used by the end-to-end test, which runs in this container.
+      GOLD_DATABASE_URL: postgresql://gold:${GOLD_DB_PASSWORD:-gold}@postgres:5432/gold
+      BI_DATABASE_URL: postgresql://bi:${BI_DB_PASSWORD:-bi}@postgres:5432/gold
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/api/v2/monitor/health"]
+      interval: 15s
+      timeout: 10s
+      start_period: 120s
+      start_interval: 3s
+    mem_limit: 704m
+    memswap_limit: 704m
+
+  airflow-scheduler:
+    <<: *airflow
+    command: ["scheduler"]
+    environment:
+      <<: *airflow-env
+      SPARK_MASTER_URL: ${SPARK_MASTER_URL:-spark://spark-master:7077}
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-lake}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-lake-local-only}
+      GOLD_DATABASE_URL: postgresql://gold:${GOLD_DB_PASSWORD:-gold}@postgres:5432/gold
+    depends_on:
+      airflow-api-server:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+      spark-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8974/health"]
+      interval: 15s
+      timeout: 10s
+      start_period: 120s
+      start_interval: 3s
+    # Runs the tasks, so it also holds the Spark driver.
+    mem_limit: 1280m
+    memswap_limit: 1280m
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: ["dag-processor"]
+    depends_on:
+      airflow-api-server:
+        condition: service_healthy
+    healthcheck:
+      # It has no health endpoint, but the API server reports its heartbeat.
+      test: ["CMD-SHELL", "curl -fsS http://airflow-api-server:8080/api/v2/monitor/health | grep -q '\"dag_processor\":{\"status\":\"healthy\"'"]
+      interval: 15s
+      timeout: 10s
+      start_period: 120s
+      start_interval: 3s
+    mem_limit: 384m
+    memswap_limit: 384m
+
+  # Not started by `docker compose up`. Stop the stack before running it, for memory.
+  unit-tests:
+    <<: *airflow
+    profiles: ["test"]
+    entrypoint: ["python", "-m"]
+    command: ["pytest", "tests/unit"]
+    init: true
+    volumes: []
+    mem_limit: 1024m
+    memswap_limit: 1024m
+
+volumes:
+  postgres-data:
+  seaweedfs-data:
+  spark-work:
+  airflow-logs:

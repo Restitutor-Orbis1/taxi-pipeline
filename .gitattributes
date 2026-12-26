@@ -1,0 +1,3 @@
+# Containers run Linux: force LF whatever the host's Git settings are.
+* text=auto eol=lf
+tests/fixtures/** -text
