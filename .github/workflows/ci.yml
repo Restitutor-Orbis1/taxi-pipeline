@@ -1,0 +1,54 @@
+# Builds the images, then runs every test on the sample in tests/fixtures.
+# The city's API is never called: config/e2e.env selects the sample.
+name: CI
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    # The steps have their own shorter limits, so a hung step fails and its logs are printed.
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Build the images
+        timeout-minutes: 15
+        run: docker compose build
+
+      - name: Lint
+        timeout-minutes: 5
+        run: |
+          docker compose run --rm unit-tests ruff check .
+          docker compose run --rm unit-tests ruff format --check .
+
+      - name: Unit tests
+        timeout-minutes: 5
+        run: docker compose run --rm unit-tests
+
+      - name: Start the stack on the sample
+        timeout-minutes: 10
+        run: docker compose --env-file config/e2e.env up -d --wait
+
+      - name: End-to-end test
+        # The test itself gives up after 20 minutes.
+        timeout-minutes: 25
+        run: docker compose --env-file config/e2e.env exec airflow-api-server pytest -s tests/e2e
+
+      - name: Container states
+        if: failure()
+        run: docker compose --env-file config/e2e.env ps -a
+
+      - name: Container logs
+        if: failure()
+        run: docker compose --env-file config/e2e.env logs --no-color --timestamps
+
+      # Airflow writes them to a volume, so they are not in the container logs.
+      - name: Airflow task logs
+        if: failure()
+        run: >
+          docker compose --env-file config/e2e.env run --rm --no-deps --entrypoint find airflow-scheduler
+          /opt/airflow/logs -path '*dag_id=taxi_pipeline*' -name '*.log' -print -exec cat {} ';'
