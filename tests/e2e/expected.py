@@ -30,7 +30,8 @@ def expected_gold(fixtures: Path) -> dict[str, set[tuple]]:
         for trip in read_csv(file):
             seconds = int(trip["trip_seconds"] or 0)
             is_rejected = (
-                not 0 < seconds <= 14400
+                trip["trip_end_timestamp"] < trip["trip_start_timestamp"]
+                or not 0 < seconds <= 14400
                 or Decimal(trip["fare"] or 0) <= 0
                 or not trip["trip_total"]
             )

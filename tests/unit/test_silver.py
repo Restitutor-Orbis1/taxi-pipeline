@@ -14,6 +14,8 @@ def reasons(raw_trips):
         "no taxi": {"taxi_id": None},
         "blank start": {"trip_start_timestamp": " "},
         "unreadable end": {"trip_end_timestamp": "oops"},
+        "end before start": {"trip_end_timestamp": "2023-01-10T08:14:59.000"},
+        "end equals start": {"trip_end_timestamp": "2023-01-10T08:15:00.000"},
         "14400 s": {"trip_seconds": "14400"},
         "14401 s": {"trip_seconds": "14401"},
         "1 s": {"trip_seconds": "1"},
@@ -25,7 +27,12 @@ def reasons(raw_trips):
         "no fare": {"fare": None},
         "total 0": {"trip_total": "0"},
         "no total": {"trip_total": ""},
-        "several": {"trip_seconds": "-5", "fare": "-1", "trip_total": None},
+        "several": {
+            "trip_end_timestamp": "2023-01-10T08:00:00.000",
+            "trip_seconds": "-5",
+            "fare": "-1",
+            "trip_total": None,
+        },
     }
     raw = raw_trips(*({"trip_id": name} | change for name, change in changes.items()))
     kept, rejected = split_trips(raw, "2023-01")
@@ -40,6 +47,8 @@ def reasons(raw_trips):
         ("no taxi", ["MISSING_KEY"]),
         ("blank start", ["MISSING_KEY"]),
         ("unreadable end", ["MISSING_KEY"]),
+        ("end before start", ["END_BEFORE_START"]),
+        ("end equals start", []),
         ("1 s", []),
         ("14400 s", []),
         ("14401 s", ["BAD_DURATION"]),
@@ -51,7 +60,7 @@ def reasons(raw_trips):
         ("no fare", ["BAD_FARE"]),
         ("total 0", []),
         ("no total", ["MISSING_TOTAL"]),
-        ("several", ["BAD_DURATION", "BAD_FARE", "MISSING_TOTAL"]),
+        ("several", ["END_BEFORE_START", "BAD_DURATION", "BAD_FARE", "MISSING_TOTAL"]),
     ],
 )
 def test_hard_rules(reasons, trip, expected):
@@ -117,9 +126,14 @@ def test_miles_and_flags(raw_trips):
 
 def test_clock_change_keeps_the_source_time(raw_trips):
     # 02:30 on 2023-03-12 does not exist in Chicago.
-    raw = raw_trips({"trip_start_timestamp": "2023-03-12T02:30:00.000"})
+    times = {
+        "trip_start_timestamp": "2023-03-12T02:30:00.000",
+        "trip_end_timestamp": "2023-03-12T03:30:00.000",
+    }
+    raw = raw_trips(times)
     row = split_trips(raw, "2023-03")[0].first()
     assert row.trip_start_at == datetime(2023, 3, 12, 2, 30)
+    assert row.trip_end_at == datetime(2023, 3, 12, 3, 30)
     assert (row.trip_hour, row.trip_month) == (2, "2023-03")
 
 

@@ -97,6 +97,7 @@ def add_reject_reasons(trips: DataFrame) -> DataFrame:
     seconds, fare = F.col("trip_seconds"), F.col("fare_usd")
     rules = {
         "MISSING_KEY": missing_key,
+        "END_BEFORE_START": F.col("trip_end_at") < F.col("trip_start_at"),
         "BAD_DURATION": seconds.isNull() | (seconds <= 0) | (seconds > MAX_SECONDS),
         "BAD_FARE": fare.isNull() | (fare <= 0),
         "MISSING_TOTAL": F.col("total_usd").isNull(),

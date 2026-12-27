@@ -27,6 +27,7 @@ def trips(raw_trips):
         {
             "trip_id": "5",
             "trip_start_timestamp": "2023-01-11T23:00:00.000",
+            "trip_end_timestamp": "2023-01-11T23:15:00.000",
             "trip_miles": "500",
             "pickup_community_area": "999",
         },
