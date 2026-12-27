@@ -6,6 +6,7 @@ A local pipeline that downloads one quarter of Chicago taxi trips, cleans them w
 - [Prerequisites](#prerequisites)
 - [Launch](#launch)
 - [Query the results](#query-the-results)
+- [Dashboard (optional)](#dashboard-optional)
 - [Data and download](#data-and-download)
 - [Offline mode](#offline-mode)
 - [Tests](#tests)
@@ -32,6 +33,7 @@ flowchart TD
     silver -->|"3. quality (Spark): stops a bad month<br/>4. gold (Spark): zone names, aggregates"| gold
     gold -->|"5. publish (Spark): one transaction"| postgres
     postgres --> bi
+    postgres -.->|"BI mode"| metabase["Metabase<br/>dashboard, optional"]
 ```
 
 One Airflow DAG, `taxi_pipeline`, runs these five tasks for each month. Spark runs as a standalone cluster with one master and one worker. The Spark driver runs in the Airflow scheduler container.
@@ -40,9 +42,9 @@ One Airflow DAG, `taxi_pipeline`, runs these five tasks for each month. Spark ru
 |---|---|
 | `dags/` | the DAG, with no data logic |
 | `src/taxi_pipeline/` | ingestion, silver, quality, gold and publishing |
-| `sql/` | Postgres setup and the three BI queries |
+| `sql/` | Postgres setup, the three BI queries and the dashboard queries |
 | `docker/` | the Airflow and Spark images |
-| `config/` | settings for offline mode and the end-to-end test |
+| `config/` | settings for offline mode, BI mode and the end-to-end test |
 | `tests/` | unit tests, end-to-end test and the sample |
 
 ## Prerequisites
@@ -132,6 +134,28 @@ Any SQL client also works: `localhost:5432`, database `gold`, user `bi`, passwor
 - **Duration** is `trip_seconds`, because the source rounds start and end times to 15 minutes.
 - **Zone** is the pickup community area. Trips without one are in a single unranked row, "Unknown or outside Chicago".
 - **Days and hours** are in Chicago local time, as in the source.
+
+## Dashboard (optional)
+
+BI mode shows the three tables in a Metabase dashboard: revenue per day, average duration by hour and the top 10 pickup zones. Metabase does not fit in 5 GB next to Spark, so this mode stops the Spark master and worker. Wait until no DAG run is active, then:
+
+```bash
+docker compose --env-file config/bi.env up -d
+```
+
+The first time, this downloads a 1.1 GB image and takes about a minute and a half more. Then open http://localhost:3000 and sign in with `admin@example.com` and password `chicago-taxi-1`: the dashboard is "Chicago taxi trips". There is nothing to set up. If it is missing, look at the log of the setup job:
+
+```bash
+docker compose --env-file config/bi.env logs metabase-setup
+```
+
+To go back to Spark, start the stack as usual. Metabase stops, and keeps your changes for next time:
+
+```bash
+docker compose up -d --wait
+```
+
+If you have a `.env` file, put `--env-file .env` before `--env-file config/bi.env`, because `--env-file` replaces it. To change Metabase's port, set `METABASE_PORT`.
 
 ## Data and download
 
@@ -276,6 +300,8 @@ Highest use of each container while March ran again, without file cache, read ev
 | Postgres | 256 MiB | 29 MiB |
 | **Total** | **4608 MiB** | |
 
+In BI mode, the limits add up to 4416 MiB. Metabase peaked at 1205 MiB of its 1536 MiB, on its first start and then under repeated dashboard queries.
+
 **Known problem:** SeaweedFS can run out of memory during a download. It was killed once at its 256 MiB limit, about 40 seconds into a download of March. The next attempt passed with the same settings, and the table above comes from that one. If the `ingest` task fails and `docker compose ps -a` shows SeaweedFS as `Exited (137)`, start it again, then clear the tasks of each failed month, using its first day as the date (March here):
 
 ```bash
@@ -302,7 +328,6 @@ Every image used exists for amd64 and arm64.
 ## With more time
 
 - **SeaweedFS memory:** find why it can go over its limit, then lower its use or give it more memory. This comes first.
-- **Dashboard:** add Metabase on top of Postgres. It would not fit in 5 GB next to the Spark worker, so it needs its own mode.
 - **Lighter modes:** Spark without a cluster for small machines, and a one-month run.
 - **Windows:** run the pipeline on a real Windows machine.
 - **Faster runs:** each of the four Spark tasks starts its own Spark application. On such small data, a good part of the time goes there.
