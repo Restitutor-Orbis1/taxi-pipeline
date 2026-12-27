@@ -9,6 +9,7 @@ from taxi_pipeline.settings import SILVER_REJECTED, SILVER_TRIPS
 MAX_SECONDS = 4 * 3600
 MAX_MPH = 100
 MONEY = "decimal(10,2)"
+MAX_TOTAL_GAP = 0.01
 
 
 def text(name: str) -> Column:
@@ -109,9 +110,13 @@ def add_reject_reasons(trips: DataFrame) -> DataFrame:
 def add_flags(trips: DataFrame) -> DataFrame:
     """Soft rules: the trip is kept, and gold decides where it counts."""
     miles, seconds = F.col("trip_miles"), F.col("trip_seconds")
+    amounts = ["fare_usd", "tips_usd", "tolls_usd", "extras_usd"]
+    parts = sum(F.coalesce(name, F.lit(0).cast(MONEY)) for name in amounts)
+    total_gap = F.abs(F.col("total_usd") - parts)
     return trips.withColumns(
         {
             "is_zero_distance": F.coalesce(miles == 0, F.lit(False)),
+            "is_total_mismatch": total_gap > F.lit(MAX_TOTAL_GAP).cast(MONEY),
             "is_implausible_speed": F.coalesce(miles * 3600 > seconds * MAX_MPH, F.lit(False)),
         }
     )

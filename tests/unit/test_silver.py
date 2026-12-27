@@ -124,6 +124,30 @@ def test_miles_and_flags(raw_trips):
     }
 
 
+def test_total_mismatch(raw_trips):
+    parts = {"fare": "10", "tips": "2", "tolls": "1", "extras": "0.50"}
+    raw = raw_trips(
+        parts | {"trip_id": "equal", "trip_total": "13.50"},
+        parts | {"trip_id": "0.01 above", "trip_total": "13.51"},
+        parts | {"trip_id": "0.02 above", "trip_total": "13.52"},
+        parts | {"trip_id": "0.01 below", "trip_total": "13.49"},
+        parts | {"trip_id": "0.02 below", "trip_total": "13.48"},
+        # An empty amount counts as 0.
+        {"trip_id": "empty, equal", "tips": None, "tolls": "", "extras": None, "trip_total": "10"},
+        {"trip_id": "empty, above", "tips": None, "tolls": "", "extras": None, "trip_total": "11"},
+    )
+    kept, _ = split_trips(raw, "2023-01")
+    assert {row.trip_id: row.is_total_mismatch for row in kept.collect()} == {
+        "equal": False,
+        "0.01 above": False,
+        "0.02 above": True,
+        "0.01 below": False,
+        "0.02 below": True,
+        "empty, equal": False,
+        "empty, above": True,
+    }
+
+
 def test_clock_change_keeps_the_source_time(raw_trips):
     # 02:30 on 2023-03-12 does not exist in Chicago.
     times = {
@@ -178,5 +202,6 @@ def test_silver_columns_and_types(raw_trips):
         "payment_type": "string",
         "company": "string",
         "is_zero_distance": "boolean",
+        "is_total_mismatch": "boolean",
         "is_implausible_speed": "boolean",
     }
