@@ -1,5 +1,7 @@
 """Gold: the three tables used by the BI team."""
 
+from decimal import Decimal
+
 from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
@@ -70,6 +72,16 @@ def read_zones(spark: SparkSession) -> DataFrame:
     )
 
 
+def check_totals(name: str, table: DataFrame, trips: int, revenue: Decimal) -> None:
+    """A gold table must hold every silver trip once, and all the revenue if it has any."""
+    expected = {"trips": trips, "revenue_usd": revenue}
+    columns = [column for column in expected if column in table.columns]
+    found = table.agg(*[F.sum(column).alias(column) for column in columns]).first().asDict()
+    print(f"  {name}: {', '.join(f'{column} {value}' for column, value in found.items())}")
+    if found != {column: expected[column] for column in columns}:
+        raise ValueError(f"{name} has {found}, silver has {expected}")
+
+
 def run(spark: SparkSession, month: str) -> None:
     trips = read_month(spark, SILVER_TRIPS, month)
     tables = {
@@ -80,3 +92,10 @@ def run(spark: SparkSession, month: str) -> None:
     for name, table in tables.items():
         # A few hundred rows at most: one file per month is enough.
         replace_month(table.coalesce(1), f"{GOLD}/{name}", month)
+
+    # Read back from storage, so the check covers what publish will read.
+    silver_trips, silver_revenue = trips.agg(F.count("*"), total("total_usd")).first()
+    print(f"{month} silver: {silver_trips} trips, ${silver_revenue}")
+    for name in tables:
+        stored = read_month(spark, f"{GOLD}/{name}", month)
+        check_totals(name, stored, silver_trips, silver_revenue)
