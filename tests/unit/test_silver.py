@@ -3,6 +3,8 @@ from decimal import Decimal
 
 import pytest
 
+from taxi_pipeline import silver
+from taxi_pipeline.lake import TRIP_COLUMNS
 from taxi_pipeline.silver import split_trips
 
 
@@ -177,15 +179,26 @@ def test_payment_types_and_companies_are_normalised(raw_trips):
     ]
 
 
-def test_silver_columns_and_types(raw_trips):
-    kept, _ = split_trips(raw_trips({}), "2023-01")
+def test_stored_tables_match_the_schema(spark, raw_trips, tmp_path, monkeypatch):
+    raw = raw_trips({"trip_id": "kept"}, {"trip_id": "rejected", "fare": "0"})
+    monkeypatch.setattr(silver, "read_bronze_trips", lambda spark, month: raw)
+    monkeypatch.setattr(silver, "SILVER_TRIPS", str(tmp_path / "trips"))
+    monkeypatch.setattr(silver, "SILVER_REJECTED", str(tmp_path / "rejected"))
+    silver.run(spark, "2023-01")
+
+    def stored(table):
+        path = tmp_path / table
+        detail = spark.sql(f"DESCRIBE DETAIL delta.`{path}`").first()
+        assert (detail.format, detail.partitionColumns) == ("delta", ["trip_month"])
+        return dict(spark.read.format("delta").load(str(path)).dtypes)
+
     money = dict.fromkeys(
         ["fare_usd", "tips_usd", "tolls_usd", "extras_usd", "total_usd"], "decimal(10,2)"
     )
     places = [
         f"{end}_{axis}" for end in ("pickup", "dropoff") for axis in ("latitude", "longitude")
     ]
-    assert dict(kept.dtypes) == money | dict.fromkeys(places, "double") | {
+    assert stored("trips") == money | dict.fromkeys(places, "double") | {
         "trip_id": "string",
         "taxi_id": "string",
         "trip_start_at": "timestamp_ntz",
@@ -204,4 +217,9 @@ def test_silver_columns_and_types(raw_trips):
         "is_zero_distance": "boolean",
         "is_total_mismatch": "boolean",
         "is_implausible_speed": "boolean",
+    }
+    # Rejected trips keep the source columns, as text.
+    assert stored("rejected") == dict.fromkeys(TRIP_COLUMNS, "string") | {
+        "reject_reasons": "array<string>",
+        "trip_month": "string",
     }
