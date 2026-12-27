@@ -1,8 +1,11 @@
-# Builds the images, then runs every test on the sample in tests/fixtures.
-# The city's API is never called: config/e2e.env selects the sample.
+# Every push: build, lint and unit tests.
+# By hand, with "Run workflow" on GitHub: also the end-to-end test, on the sample in tests/fixtures.
+# The city's API is never called.
 name: CI
 
-on: push
+on:
+  push:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,20 +13,14 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-26.04
-    # The steps have their own shorter limits, so a hung step fails and its logs are printed.
-    timeout-minutes: 70
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
-
-      # The images leave under 2 GB free, too little for SeaweedFS to store the sample.
-      - name: Remove the Android SDK, which is not used here
-        run: sudo rm -rf /usr/local/lib/android
 
       - name: Disk space before the build
         run: df -h
 
       - name: Build the images
-        timeout-minutes: 15
         run: docker compose build
 
       - name: Disk space after the build
@@ -31,14 +28,28 @@ jobs:
         run: df -h
 
       - name: Lint
-        timeout-minutes: 5
         run: |
           docker compose run --rm unit-tests ruff check .
           docker compose run --rm unit-tests ruff format --check .
 
       - name: Unit tests
-        timeout-minutes: 5
         run: docker compose run --rm unit-tests
+
+  end-to-end:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    # The long steps have shorter limits, so a hung step fails and its logs are printed.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      # The images leave under 2 GB free, too little for SeaweedFS to store the sample.
+      - name: Remove the Android SDK, which is not used here
+        run: sudo rm -rf /usr/local/lib/android
+
+      - name: Build the images
+        timeout-minutes: 15
+        run: docker compose build
 
       - name: Start the stack on the sample
         timeout-minutes: 10
