@@ -197,7 +197,8 @@ services:
     mem_limit: 384m
     memswap_limit: 384m
 
-  # BI mode only, like metabase: creates Metabase's own database, then exits.
+  # The three metabase services are for BI mode only.
+  # This one creates Metabase's own database, then exits.
   metabase-db:
     image: postgres:17.12-alpine3.25
     entrypoint: ["psql", "-h", "postgres", "-U", "postgres", "-f", "/metabase.sql"]
@@ -248,6 +249,23 @@ services:
       start_interval: 3s
     mem_limit: 1536m
     memswap_limit: 1536m
+    scale: ${METABASE:-0}
+
+  # Creates the login and the gold connection, then exits.
+  metabase-setup:
+    image: taxi-pipeline/airflow:3.4.1
+    pull_policy: never
+    entrypoint: ["python", "-m", "taxi_pipeline.metabase"]
+    environment:
+      METABASE_URL: http://metabase:3000
+      METABASE_EMAIL: ${METABASE_EMAIL:-admin@example.com}
+      METABASE_PASSWORD: ${METABASE_PASSWORD:-chicago-taxi-1}
+      BI_DB_PASSWORD: ${BI_DB_PASSWORD:-bi}
+    depends_on:
+      metabase:
+        condition: service_healthy
+    mem_limit: 128m
+    memswap_limit: 128m
     scale: ${METABASE:-0}
 
   # Not started by `docker compose up`. Stop the stack before running it, for memory.
