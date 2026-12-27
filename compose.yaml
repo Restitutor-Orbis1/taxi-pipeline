@@ -251,7 +251,7 @@ services:
     memswap_limit: 1536m
     scale: ${METABASE:-0}
 
-  # Creates the login and the gold connection, then exits.
+  # Creates the login, the gold connection and the dashboard, then exits.
   metabase-setup:
     image: taxi-pipeline/airflow:3.4.1
     pull_policy: never
@@ -261,6 +261,8 @@ services:
       METABASE_EMAIL: ${METABASE_EMAIL:-admin@example.com}
       METABASE_PASSWORD: ${METABASE_PASSWORD:-chicago-taxi-1}
       BI_DB_PASSWORD: ${BI_DB_PASSWORD:-bi}
+    volumes:
+      - ./sql/dashboard:/dashboard:ro
     depends_on:
       metabase:
         condition: service_healthy
