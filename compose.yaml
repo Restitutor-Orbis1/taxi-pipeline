@@ -1,22 +1,19 @@
 # Default passwords are for local use only. Ports listen on 127.0.0.1 only.
 # memswap_limit equals mem_limit, so no container can hide a shortage in swap.
+# Each custom image is built by one service only: spark-master and airflow-init. The others
+# reuse it. pull_policy: never stops Compose from looking for these images in a registry.
 name: taxi-pipeline
 
 x-spark: &spark
   image: taxi-pipeline/spark:4.3.0
-  build:
-    context: docker/spark
+  pull_policy: never
   environment: &spark-env
     # Spark's default of 1 GB is above the master's limit.
     SPARK_DAEMON_MEMORY: 192m
 
 x-airflow: &airflow
   image: taxi-pipeline/airflow:3.4.1
-  build:
-    context: .
-    dockerfile: docker/airflow/Dockerfile
-    additional_contexts:
-      spark: service:spark-master
+  pull_policy: never
   environment: &airflow-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__CORE__PARALLELISM: "1"
@@ -84,6 +81,8 @@ services:
 
   spark-master:
     <<: *spark
+    build:
+      context: docker/spark
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master"]
     ports:
       - "127.0.0.1:${SPARK_UI_PORT:-8081}:8080"
@@ -117,6 +116,11 @@ services:
 
   airflow-init:
     <<: *airflow
+    build:
+      context: .
+      dockerfile: docker/airflow/Dockerfile
+      additional_contexts:
+        spark: service:spark-master
     # The one-slot pool keeps Spark jobs one at a time, even with a higher parallelism.
     command: ["bash", "-c", "airflow db migrate && airflow pools set spark 1 'One Spark job at a time'"]
     depends_on:
@@ -190,6 +194,7 @@ services:
     memswap_limit: 384m
 
   # Not started by `docker compose up`. Stop the stack before running it, for memory.
+  # It reuses the Airflow image, so run `docker compose build` first on a fresh clone.
   unit-tests:
     <<: *airflow
     profiles: ["test"]

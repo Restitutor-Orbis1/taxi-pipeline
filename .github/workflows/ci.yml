@@ -15,9 +15,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
+      - name: Disk space before the build
+        run: df -h
+
       - name: Build the images
         timeout-minutes: 15
         run: docker compose build
+
+      - name: Disk space after the build
+        if: always()
+        run: df -h
 
       - name: Lint
         timeout-minutes: 5
