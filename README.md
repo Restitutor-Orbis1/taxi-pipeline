@@ -49,9 +49,9 @@ One Airflow DAG, `taxi_pipeline`, runs these five tasks for each month. Spark ru
 
 ## Prerequisites
 
-- Git, and Docker with Compose. Nothing else is installed on your machine.
-- 5 GB of memory for Docker. The container limits add up to 4.5 GB (4608 MiB).
-- Disk space: the four images take 5.6 GB, and the data under 1 GB.
+- Git, and a recent Docker with Compose (2.37 or later; tested with 5.8.1). Nothing else is installed on your machine.
+- About 5 GB of memory for Docker.
+- About 10 GB of free disk space. The four images take 5.6 GB.
 - Free ports 8080, 8081 and 5432. To change one, create a `.env` file with `AIRFLOW_PORT`, `SPARK_UI_PORT` or `POSTGRES_PORT`, for example `AIRFLOW_PORT=8090`.
 
 ## Launch
@@ -78,7 +78,7 @@ One Airflow DAG, `taxi_pipeline`, runs these five tasks for each month. Spark ru
    docker compose exec airflow-scheduler airflow dags unpause taxi_pipeline
    ```
 
-4. Follow the three runs, until each one is `success`. February and March took 6 to 7 minutes each on the test machine ([times](#time)). If a download fails, see the [known problem](#memory) with SeaweedFS:
+4. Follow the three runs, until each one is `success`. The whole quarter took 12 minutes on the test machine ([times](#time)):
 
    ```bash
    docker compose exec airflow-scheduler airflow dags list-runs taxi_pipeline
@@ -172,7 +172,7 @@ The other months are `2023-02` and `2023-03`. [The script](src/taxi_pipeline/sou
 
 ## Offline mode
 
-This runs the same pipeline on a small sample of real trips in `tests/fixtures`, without calling the city's API. The three months took 9 minutes on the test machine. It has its own volumes, so it never touches the real data. Stop the main stack first, because both use the same ports:
+This runs the same pipeline on a small sample of real trips in `tests/fixtures`, without calling the city's API. The three months took about 8 minutes on the test machine. It has its own volumes, so it never touches the real data. Stop the main stack first, because both use the same ports:
 
 ```bash
 docker compose down
@@ -186,7 +186,7 @@ docker compose --env-file config/offline.env up -d --wait
 docker compose --env-file config/offline.env exec airflow-scheduler airflow dags unpause taxi_pipeline
 ```
 
-Every other command for this stack needs the same `--env-file` option. Stop it before going back to the main stack:
+Every other command for this stack needs the same `--env-file` option. If you have a `.env` file, for example to change a port, put `--env-file .env` before it. Stop the stack before going back to the main stack:
 
 ```bash
 docker compose --env-file config/offline.env down
@@ -194,13 +194,13 @@ docker compose --env-file config/offline.env down
 
 ## Tests
 
-Stop the stack first: there is not enough memory for both.
+Stop the stack first: the tests start their own Spark.
 
 ```bash
 docker compose down
 ```
 
-The 71 unit tests take about a minute. They and lint use the images built at launch. After a code change, run `docker compose build` first, because the code is copied into the images.
+The 72 unit tests take about a minute. They and lint use the images built at launch. After a code change, run `docker compose build` first, because the code is copied into the images.
 
 ```bash
 docker compose run --rm unit-tests
@@ -239,12 +239,13 @@ docker compose --env-file config/e2e.env down -v
 | Choice | Why | Trade-off |
 |---|---|---|
 | **Airflow**, LocalExecutor | One machine and one job at a time, so no Celery or Redis | Tasks run in the scheduler container, whose image also needs Java and Spark |
-| **Spark standalone**, 1 master and 1 worker | Shows a real cluster within 5 GB | Slower to start than Spark in a single process. A second worker would need more memory, and was not tested |
+| **Spark standalone**, 1 master and 1 worker | Shows a real cluster | Slower to start than Spark in a single process |
 | **SeaweedFS** for object storage | Open source, S3 API, one container. The MinIO repository is archived | Less known than MinIO |
 | **Delta Lake** for silver and gold | A month is replaced in one atomic write, with no catalog service. Plain Parquet can't do that on S3 | More JARs in the images |
 | **Bronze as the original CSV** | Exactly what the API sent, so silver and gold can be rebuilt without a new download | Larger than Parquet |
 | **One DAG run per month** | A failed month is run again alone | Months run one after the other |
 | **Postgres** for the BI team | Works with any SQL client, and the three tables change in one transaction | One more copy of gold |
+| **Automatic recovery**: a failed task is tried twice more, and stopped after 30 minutes. SeaweedFS and the Spark worker restart after a crash | A short failure needs no manual step, and nothing hangs forever | A month that fails its quality check is checked three times before the run stops |
 | **Code copied into the images** | Same behaviour on macOS, Windows and Linux, with no file permission issue | A code change needs a build |
 
 ### Data quality
@@ -257,7 +258,7 @@ docker compose --env-file config/e2e.env down -v
 
 ## Results
 
-Every number here was measured on 26 and 27 December 2026, on a Mac with 8 GB of memory, 4900 MiB of it for Docker.
+Every number here was measured on 26 and 27 December 2026, on a Mac with 8 GB of memory, about 5 GB of it for Docker.
 
 ### Data
 
@@ -275,44 +276,18 @@ Every number here was measured on 26 and 27 December 2026, on a Mac with 8 GB of
 
 ### Time
 
+The three months in one go, on real data, from an empty stack:
+
 | | Download | Silver | Quality | Gold | Publish | Whole run |
 |---|---|---|---|---|---|---|
-| February | 47 s | 94 s | 50 s | 120 s | 45 s | 6 min 2 s |
-| March, first run | 70 s | 125 s | 59 s | 101 s | 42 s | 6 min 44 s |
-| March, run again | 56 s | 109 s | 69 s | 101 s | 48 s | 6 min 29 s |
+| January | 79 s | 47 s | 30 s | 41 s | 26 s | 3 min 49 s |
+| February | 64 s | 55 s | 29 s | 62 s | 24 s | 4 min 1 s |
+| March | 84 s | 64 s | 32 s | 56 s | 25 s | 4 min 26 s |
+| **Quarter** | | | | | | **12 min 21 s** |
 
-- For January, the download took 45 s and the four Spark tasks 3 min 24 s in total, but they were run separately.
-- The three months were never run in one go from an empty stack, so there is no measured time for the whole quarter.
+- Every task passed on its first try. The containers used 3.6 GB of memory at most, all together.
 - Running March again left the three Postgres tables exactly the same.
-
-### Memory
-
-Highest use of each container while March ran again, without file cache, read every few seconds. Very short peaks can be missed. Swap is off for every container.
-
-| Container | Limit | Peak |
-|---|---|---|
-| Spark worker | 1408 MiB | 1332 MiB |
-| Airflow scheduler, with the Spark driver | 1280 MiB | 1062 MiB |
-| Airflow API server | 704 MiB | 283 MiB |
-| Airflow DAG processor | 384 MiB | 191 MiB |
-| Spark master | 320 MiB | 284 MiB |
-| SeaweedFS | 256 MiB | 192 MiB |
-| Postgres | 256 MiB | 29 MiB |
-| **Total** | **4608 MiB** | |
-
-In BI mode, the limits add up to 4416 MiB. Metabase peaked at 1205 MiB of its 1536 MiB, on its first start and then under repeated dashboard queries.
-
-**Known problem:** SeaweedFS can run out of memory during a download. It was killed once at its 256 MiB limit, about 40 seconds into a download of March. The next attempt passed with the same settings, and the table above comes from that one. If the `ingest` task fails and `docker compose ps -a` shows SeaweedFS as `Exited (137)`, start it again, then clear the tasks of each failed month, using its first day as the date (March here):
-
-```bash
-docker compose up -d --wait
-```
-
-```bash
-docker compose exec airflow-scheduler airflow tasks clear taxi_pipeline -s 2023-03-01 -e 2023-03-01 -y
-```
-
-Nothing is lost: the download writes each day again, and later tasks don't start until it is complete.
+- On the sample, the Spark worker and SeaweedFS were each crashed during a run. Both restarted, and the run ended as a success.
 
 ## Tested platforms
 
@@ -327,7 +302,6 @@ Every image used exists for amd64 and arm64.
 
 ## With more time
 
-- **SeaweedFS memory:** find why it can go over its limit, then lower its use or give it more memory. This comes first.
 - **Lighter modes:** Spark without a cluster for small machines, and a one-month run.
 - **Windows:** run the pipeline on a real Windows machine.
 - **Faster runs:** each of the four Spark tasks starts its own Spark application. On such small data, a good part of the time goes there.
