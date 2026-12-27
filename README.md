@@ -1,18 +1,17 @@
 # Chicago Taxi pipeline
 
-A local pipeline that downloads one quarter of Chicago taxi trips, cleans them with Spark and gives a BI team three ready-to-use tables in Postgres. Airflow runs it, and Docker Compose starts everything.
+A local pipeline that downloads one quarter of Chicago taxi trips, cleans them with Spark and exposes the prepared data as three gold tables in Postgres and a Metabase dashboard. Airflow runs it, and Docker Compose starts everything.
 
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
 - [Launch](#launch)
 - [Query the results](#query-the-results)
-- [Dashboard (optional)](#dashboard-optional)
+- [Dashboard](#dashboard)
 - [Data and download](#data-and-download)
 - [Offline mode](#offline-mode)
 - [Tests](#tests)
 - [Technical choices and trade-offs](#technical-choices-and-trade-offs)
 - [Results](#results)
-- [Tested platforms](#tested-platforms)
 - [With more time](#with-more-time)
 
 ## Architecture
@@ -26,14 +25,15 @@ flowchart TD
         gold["GOLD (Delta)<br/>daily_revenue, trip_duration, top_pickup_zones"]
     end
     postgres[("Postgres<br/>database gold")]
-    bi["BI team<br/>SQL, read-only user"]
+    sql["SQL clients<br/>read-only user"]
+    metabase["Metabase<br/>dashboard"]
 
     api -->|"1. ingest (Python)"| bronze
     bronze -->|"2. silver (Spark): types, duplicates, rules"| silver
     silver -->|"3. quality (Spark): stops a bad month<br/>4. gold (Spark): zone names, aggregates"| gold
     gold -->|"5. publish (Spark): one transaction"| postgres
-    postgres --> bi
-    postgres -.->|"BI mode"| metabase["Metabase<br/>dashboard, optional"]
+    postgres --> sql
+    postgres --> metabase
 ```
 
 One Airflow DAG, `taxi_pipeline`, runs these five tasks for each month. Spark runs as a standalone cluster with one master and one worker. The Spark driver runs in the Airflow scheduler container.
@@ -42,9 +42,9 @@ One Airflow DAG, `taxi_pipeline`, runs these five tasks for each month. Spark ru
 |---|---|
 | `dags/` | the DAG, with no data logic |
 | `src/taxi_pipeline/` | ingestion, silver, quality, gold and publishing |
-| `sql/` | Postgres setup, the three BI queries and the dashboard queries |
+| `sql/` | Postgres setup, the three example queries and the dashboard queries |
 | `docker/` | the Airflow and Spark images |
-| `config/` | settings for offline mode, BI mode and the end-to-end test |
+| `config/` | settings for offline mode, the dashboard and the end-to-end test |
 | `tests/` | unit tests, end-to-end test and the sample |
 
 ## Prerequisites
@@ -78,7 +78,7 @@ One Airflow DAG, `taxi_pipeline`, runs these five tasks for each month. Spark ru
    docker compose exec airflow-scheduler airflow dags unpause taxi_pipeline
    ```
 
-4. Follow the three runs, until each one is `success`. The whole quarter took 12 minutes on the test machine ([times](#time)):
+4. Follow the three runs, until each one is `success`. The whole quarter took 12 minutes on the test machine:
 
    ```bash
    docker compose exec airflow-scheduler airflow dags list-runs taxi_pipeline
@@ -86,7 +86,7 @@ One Airflow DAG, `taxi_pipeline`, runs these five tasks for each month. Spark ru
 
    You can also use the Airflow page at http://localhost:8080, with user `admin` and password `admin`. The Spark master page is at http://localhost:8081.
 
-5. Stop the stack. The data stays in Docker volumes:
+5. Stop the stack:
 
    ```bash
    docker compose down
@@ -135,15 +135,15 @@ Any SQL client also works: `localhost:5432`, database `gold`, user `bi`, passwor
 - **Zone** is the pickup community area. Trips without one are in a single unranked row, "Unknown or outside Chicago".
 - **Days and hours** are in Chicago local time, as in the source.
 
-## Dashboard (optional)
+## Dashboard
 
-BI mode shows the three tables in a Metabase dashboard: revenue per day, average duration by hour and the top 10 pickup zones. Metabase does not fit in 5 GB next to Spark, so this mode stops the Spark master and worker. Wait until no DAG run is active, then:
+A Metabase dashboard shows the three gold tables: revenue per day, average duration by hour and the top 10 pickup zones. It only reads Postgres, so the command below starts Metabase and stops the Spark master and worker, which are not needed once the data is published. Wait until no DAG run is active, then:
 
 ```bash
 docker compose --env-file config/bi.env up -d
 ```
 
-The first time, this downloads a 1.1 GB image and takes about a minute and a half more. Then open http://localhost:3000 and sign in with `admin@example.com` and password `chicago-taxi-1`: the dashboard is "Chicago taxi trips". There is nothing to set up. If it is missing, look at the log of the setup job:
+The first time, this downloads a 1.1 GB image. Then open http://localhost:3000 and sign in with `admin@example.com` and password `chicago-taxi-1`: the dashboard is "Chicago taxi trips". There is nothing to set up. If it is missing, look at the log of the setup job:
 
 ```bash
 docker compose --env-file config/bi.env logs metabase-setup
@@ -154,8 +154,6 @@ To go back to Spark, start the stack as usual. Metabase stops, and keeps your ch
 ```bash
 docker compose up -d --wait
 ```
-
-If you have a `.env` file, put `--env-file .env` before `--env-file config/bi.env`, because `--env-file` replaces it. To change Metabase's port, set `METABASE_PORT`.
 
 ## Data and download
 
@@ -172,7 +170,7 @@ The other months are `2023-02` and `2023-03`. [The script](src/taxi_pipeline/sou
 
 ## Offline mode
 
-This runs the same pipeline on a small sample of real trips in `tests/fixtures`, without calling the city's API. The three months took about 8 minutes on the test machine. It has its own volumes, so it never touches the real data. Stop the main stack first, because both use the same ports:
+This runs the same pipeline on a small sample of real trips in `tests/fixtures`, without calling the city's API. Stop the main stack first, because both use the same ports:
 
 ```bash
 docker compose down
@@ -186,7 +184,7 @@ docker compose --env-file config/offline.env up -d --wait
 docker compose --env-file config/offline.env exec airflow-scheduler airflow dags unpause taxi_pipeline
 ```
 
-Every other command for this stack needs the same `--env-file` option. If you have a `.env` file, for example to change a port, put `--env-file .env` before it. Stop the stack before going back to the main stack:
+Stop the stack before going back to the main stack:
 
 ```bash
 docker compose --env-file config/offline.env down
@@ -200,7 +198,7 @@ Stop the stack first: the tests start their own Spark.
 docker compose down
 ```
 
-The 72 unit tests take about a minute. They and lint use the images built at launch. After a code change, run `docker compose build` first, because the code is copied into the images.
+The 72 unit tests take about a minute. They and lint use the images built at launch.
 
 ```bash
 docker compose run --rm unit-tests
@@ -240,13 +238,13 @@ docker compose --env-file config/e2e.env down -v
 |---|---|---|
 | **Airflow**, LocalExecutor | One machine and one job at a time, so no Celery or Redis | Tasks run in the scheduler container, whose image also needs Java and Spark |
 | **Spark standalone**, 1 master and 1 worker | Shows a real cluster | Slower to start than Spark in a single process |
-| **SeaweedFS** for object storage | Open source, S3 API, one container. The MinIO repository is archived | Less known than MinIO |
-| **Delta Lake** for silver and gold | A month is replaced in one atomic write, with no catalog service. Plain Parquet can't do that on S3 | More JARs in the images |
+| **SeaweedFS** for object storage | Open source, S3 API, one container | |
+| **Delta Lake** for silver and gold | A month is replaced in one atomic write, with no catalog service | More JARs in the images |
 | **Bronze as the original CSV** | Exactly what the API sent, so silver and gold can be rebuilt without a new download | Larger than Parquet |
 | **One DAG run per month** | A failed month is run again alone | Months run one after the other |
-| **Postgres** for the BI team | Works with any SQL client, and the three tables change in one transaction | One more copy of gold |
+| **Postgres** to expose gold | Works with any SQL client, and the three tables change in one transaction | One more copy of gold |
 | **Automatic recovery**: a failed task is tried twice more, and stopped after 30 minutes. SeaweedFS and the Spark worker restart after a crash | A short failure needs no manual step, and nothing hangs forever | A month that fails its quality check is checked three times before the run stops |
-| **Code copied into the images** | Same behaviour on macOS, Windows and Linux, with no file permission issue | A code change needs a build |
+| **Code copied into the images** | Nothing depends on the host's files or permissions | A code change needs a build |
 
 ### Data quality
 
@@ -274,37 +272,9 @@ Every number here was measured on 26 and 27 December 2026, on a Mac with 8 GB of
 - The busiest pickup zones are Near North Side (298,779 trips), O'Hare (238,791) and the Loop (225,151). O'Hare brings in the most: $12,552,759.97.
 - In January, 26.0% of the kept trips have a total that differs from the sum of its parts. In a two-day sample, the gap was nearly always exactly $0.50. The cause is unknown.
 
-### Time
-
-The three months in one go, on real data, from an empty stack:
-
-| | Download | Silver | Quality | Gold | Publish | Whole run |
-|---|---|---|---|---|---|---|
-| January | 79 s | 47 s | 30 s | 41 s | 26 s | 3 min 49 s |
-| February | 64 s | 55 s | 29 s | 62 s | 24 s | 4 min 1 s |
-| March | 84 s | 64 s | 32 s | 56 s | 25 s | 4 min 26 s |
-| **Quarter** | | | | | | **12 min 21 s** |
-
-- Every task passed on its first try. The containers used 3.6 GB of memory at most, all together.
-- Running March again left the three Postgres tables exactly the same.
-- On the sample, the Spark worker and SeaweedFS were each crashed during a run. Both restarted, and the run ended as a success.
-
-## Tested platforms
-
-| Platform | Status | Last tested |
-|---|---|---|
-| macOS 15.6, arm64 (Docker 29.10.2, Compose 5.8.1) | Full pipeline on real data, unit and end-to-end tests | 27 December 2026 |
-| Linux (Ubuntu 26.04), amd64 | Build, unit and end-to-end tests on the sample, in CI | 27 December 2026 |
-| Windows with WSL2 | **Not tested** | - |
-| Linux, arm64 | **Not tested** | - |
-
-Every image used exists for amd64 and arm64.
-
 ## With more time
 
-- **Lighter modes:** Spark without a cluster for small machines, and a one-month run.
-- **Windows:** run the pipeline on a real Windows machine.
-- **Faster runs:** each of the four Spark tasks starts its own Spark application. On such small data, a good part of the time goes there.
+- **Data lineage:** record which files and tables each run read and wrote.
 - **Table maintenance:** compact the Delta tables and delete old versions, which are kept forever today.
 - **Alerts:** send a message when a run fails or the share of rejected trips grows.
 - **The $0.50 gap:** find out where it comes from.
