@@ -1,5 +1,4 @@
 # Default passwords are for local use only. Ports listen on 127.0.0.1 only.
-# memswap_limit equals mem_limit, so no container can hide a shortage in swap.
 # Each custom image is built by one service only: spark-master and airflow-init. The others
 # reuse it. pull_policy: never stops Compose from looking for these images in a registry.
 name: taxi-pipeline
@@ -8,7 +7,7 @@ x-spark: &spark
   image: taxi-pipeline/spark:4.3.0
   pull_policy: never
   environment: &spark-env
-    # Spark's default of 1 GB is above the master's limit.
+    # The master and worker processes need far less than Spark's default of 1 GB.
     SPARK_DAEMON_MEMORY: 192m
 
 x-airflow: &airflow
@@ -52,11 +51,11 @@ services:
       interval: 10s
       start_period: 60s
       start_interval: 1s
-    mem_limit: 256m
-    memswap_limit: 256m
 
   seaweedfs:
     image: chrislusf/seaweedfs:4.59
+    # After a crash. The DAG then tries the failed task again.
+    restart: on-failure
     # One process with only the S3 parts: no admin UI, WebDAV or table catalogs.
     command:
       - mini
@@ -68,7 +67,8 @@ services:
     environment:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-lake}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-lake-local-only}
-      GOMEMLIMIT: 200MiB
+      # A target for Go's garbage collector, not a limit.
+      GOMEMLIMIT: 512MiB
     volumes:
       - seaweedfs-data:/data
     healthcheck:
@@ -76,8 +76,6 @@ services:
       interval: 10s
       start_period: 60s
       start_interval: 1s
-    mem_limit: 256m
-    memswap_limit: 256m
 
   spark-master:
     <<: *spark
@@ -91,13 +89,13 @@ services:
       interval: 10s
       start_period: 60s
       start_interval: 2s
-    mem_limit: 320m
-    memswap_limit: 320m
     # 0 in BI mode. See config/bi.env.
     scale: ${SPARK_MASTERS:-1}
 
   spark-worker:
     <<: *spark
+    # After a crash. A Spark job waits for a worker, then goes on.
+    restart: on-failure
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "1", "--memory", "1g", "spark://spark-master:7077"]
     environment:
       <<: *spark-env
@@ -113,8 +111,6 @@ services:
       interval: 10s
       start_period: 60s
       start_interval: 2s
-    mem_limit: 1408m
-    memswap_limit: 1408m
     # 0 in BI mode. See config/bi.env.
     scale: ${SPARK_WORKERS:-1}
 
@@ -130,8 +126,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    mem_limit: 512m
-    memswap_limit: 512m
 
   airflow-api-server:
     <<: *airflow
@@ -152,9 +146,8 @@ services:
       timeout: 10s
       start_period: 120s
       start_interval: 3s
-    mem_limit: 704m
-    memswap_limit: 704m
 
+  # Runs the tasks, so it also holds the Spark driver.
   airflow-scheduler:
     <<: *airflow
     command: ["scheduler"]
@@ -177,9 +170,6 @@ services:
       timeout: 10s
       start_period: 120s
       start_interval: 3s
-    # Runs the tasks, so it also holds the Spark driver.
-    mem_limit: 1280m
-    memswap_limit: 1280m
 
   airflow-dag-processor:
     <<: *airflow
@@ -194,8 +184,6 @@ services:
       timeout: 10s
       start_period: 120s
       start_interval: 3s
-    mem_limit: 384m
-    memswap_limit: 384m
 
   # The three metabase services are for BI mode only.
   # This one creates Metabase's own database, then exits.
@@ -210,8 +198,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    mem_limit: 64m
-    memswap_limit: 64m
     scale: ${METABASE:-0}
 
   metabase:
@@ -247,8 +233,6 @@ services:
       timeout: 10s
       start_period: 300s
       start_interval: 3s
-    mem_limit: 1536m
-    memswap_limit: 1536m
     scale: ${METABASE:-0}
 
   # Creates the login, the gold connection and the dashboard, then exits.
@@ -266,8 +250,6 @@ services:
     depends_on:
       metabase:
         condition: service_healthy
-    mem_limit: 128m
-    memswap_limit: 128m
     scale: ${METABASE:-0}
 
   # Not started by `docker compose up`. Stop the stack before running it, for memory.
@@ -279,8 +261,6 @@ services:
     command: ["pytest", "tests/unit"]
     init: true
     volumes: []
-    mem_limit: 1536m
-    memswap_limit: 1536m
 
 volumes:
   postgres-data:

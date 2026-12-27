@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import monthly_pipeline
 import pendulum
@@ -33,6 +33,11 @@ def test_steps_run_in_order_and_spark_uses_its_pool():
     tasks = monthly_pipeline.taxi_pipeline().topological_sort()
     assert [task.task_id for task in tasks] == ["ingest", "silver", "quality", "gold", "publish"]
     assert {task.pool for task in tasks[1:]} == {"spark"}
+
+
+def test_every_task_is_retried_and_has_a_time_limit():
+    for task in monthly_pipeline.taxi_pipeline().tasks:
+        assert (task.retries, task.execution_timeout) == (2, timedelta(minutes=30))
 
 
 @pytest.mark.parametrize(

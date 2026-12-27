@@ -1,9 +1,10 @@
 """One run per month: ingest, silver, quality gate, gold, then publish to Postgres."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import dag, task
+from airflow.sdk.exceptions import AirflowFailException
 from airflow.timetables.events import EventsTimetable
 
 from taxi_pipeline.settings import MONTHS, month_of_run
@@ -34,13 +35,22 @@ def spark_job(job: str) -> BashOperator:
     catchup=True,
     max_active_runs=1,
     max_active_tasks=1,
+    # A short failure repairs itself, and a stuck task doesn't block the pipeline forever.
+    default_args={
+        "retries": 2,
+        "retry_delay": timedelta(minutes=1),
+        "execution_timeout": timedelta(minutes=30),
+    },
 )
 def taxi_pipeline():
     @task
     def ingest(logical_date=None) -> str:
         from taxi_pipeline.ingest import ingest_month
 
-        month = month_of_run(logical_date)
+        try:
+            month = month_of_run(logical_date)
+        except ValueError as error:
+            raise AirflowFailException(error) from error  # Trying again can't help.
         ingest_month(month)
         return month
 
