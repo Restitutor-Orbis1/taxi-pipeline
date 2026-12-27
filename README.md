@@ -34,14 +34,32 @@ docker compose down
 docker compose --env-file config/offline.env up -d --wait
 ```
 
-Every other command for this stack needs the same `--env-file` option. To run the end-to-end test:
-
-```bash
-docker compose --env-file config/offline.env exec airflow-api-server pytest -s tests/e2e
-```
-
-Then stop it before going back to the main stack:
+Every other command for this stack needs the same `--env-file` option. Stop it before going back to the main stack:
 
 ```bash
 docker compose --env-file config/offline.env down
+```
+
+## End-to-end test
+
+It runs the three months on the sample and compares Postgres with totals computed separately. It has its own Compose project, so deleting its volumes never touches other data. Stop the other stacks first.
+
+Delete what an earlier test may have left. The test refuses to run on a stack that was already used:
+
+```bash
+docker compose --env-file config/e2e.env down -v
+```
+
+```bash
+docker compose --env-file config/e2e.env up -d --wait
+```
+
+```bash
+docker compose --env-file config/e2e.env exec airflow-api-server pytest -s tests/e2e
+```
+
+Then delete the test stack:
+
+```bash
+docker compose --env-file config/e2e.env down -v
 ```

@@ -1,15 +1,13 @@
 """Runs the three months on the running stack, then checks what the BI team gets.
 
-The stack must be in offline mode: the expected values come from the sample, and that mode has
-its own volumes, so real data is never overwritten.
-
-If the months were already processed, they are processed again: a rerun must give the same tables.
+The stack must be new and started with config/e2e.env. That file reads the sample, which the
+expected values come from, and has its own volumes, so other data is never touched.
 """
 
 import json
 import os
 import time
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 import psycopg2
@@ -55,18 +53,11 @@ def get_runs(airflow: requests.Session) -> list[dict]:
 
 @pytest.fixture(scope="module")
 def finished_runs(airflow) -> list[dict]:
-    """Start the three months, or start them again, and wait until they are done."""
+    """Start the three months on an empty stack, and wait until they are done."""
     if os.environ["TRIPS_SOURCE"] != "sample":
-        pytest.fail("Start the stack with --env-file config/offline.env before this test.")
-    started = datetime.now(UTC)
-    for run in get_runs(airflow):
-        body = {
-            "dag_run_id": run["dag_run_id"],
-            "dry_run": False,
-            "only_failed": False,
-            "reset_dag_runs": True,
-        }
-        airflow.post(f"{DAG}/clearTaskInstances", json=body, timeout=30).raise_for_status()
+        pytest.fail("Start the stack with --env-file config/e2e.env before this test.")
+    if get_runs(airflow):
+        pytest.fail("This stack was already used. Delete its volumes and start it again.")
     airflow.patch(DAG, json={"is_paused": False}, timeout=30).raise_for_status()
 
     deadline = time.monotonic() + TIMEOUT_SECONDS
@@ -79,7 +70,6 @@ def finished_runs(airflow) -> list[dict]:
             shown = states
         assert not [run for run in runs if run["state"] == "failed"], states
         if len(runs) >= 3 and all(run["state"] == "success" for run in runs):
-            assert all(datetime.fromisoformat(run["end_date"]) > started for run in runs)
             return runs
         time.sleep(5)
     pytest.fail(f"Not finished after {TIMEOUT_SECONDS} s: {shown}")
